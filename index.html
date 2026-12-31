@@ -1,0 +1,162 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>볼링 센서 테스트</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<meta name="theme-color" content="#111111">
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 16px; font-family: system-ui, sans-serif; background: #111; color: #eee;
+         -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+  h1 { font-size: 20px; margin: 0 0 8px; }
+  h2 { font-size: 15px; margin: 16px 0 6px; color: #9cf; }
+  button { width: 100%; padding: 14px; font-size: 17px; border: 0; border-radius: 10px; background: #2d6cdf; color: #fff; }
+  button:disabled { background: #444; }
+  #swing { height: 130px; background: #d9480f; touch-action: none; margin-top: 12px; }
+  #swing.on { background: #2b8a3e; }
+  pre { margin: 0; padding: 10px; background: #1d1d1d; border-radius: 8px; font-size: 14px; white-space: pre-wrap; }
+  label { display: block; margin-top: 12px; font-size: 14px; }
+  input { width: 100%; }
+  p { font-size: 13px; color: #aaa; margin: 6px 0; }
+</style>
+</head>
+<body>
+<h1>볼링 센서 테스트</h1>
+<p>⚠ 폰은 절대 손에서 놓지 마세요. 손목 스트랩을 걸고 주변을 비운 뒤 휘두르세요.</p>
+<button id="start">센서 시작</button>
+<p id="status">버튼을 눌러 시작하세요.</p>
+
+<button id="swing" disabled>누른 채 스윙 → 놓을 순간에 손가락 떼기</button>
+<label>팔 길이(어깨~손) <b id="armText">0.65</b> m
+  <input id="arm" type="range" min="0.4" max="0.9" step="0.05" value="0.65">
+</label>
+
+<h2>투구 결과 (최근 5회)</h2>
+<pre id="result">아직 없음</pre>
+
+<h2>실시간 값</h2>
+<pre id="live">-</pre>
+
+<script>
+const $ = id => document.getElementById(id);
+const rad = d => d * Math.PI / 180;
+const f = (v, n = 0) => v == null ? '-' : v.toFixed(n);
+
+let ori = null, mot = null, swing = null, count = 0;
+const history = [];
+
+// 폰의 가로축(X)이 수평면에서 가리키는 방향(도). 반시계(왼쪽)가 +.
+function heading(o) {
+  const a = rad(o.alpha), b = rad(o.beta), g = rad(o.gamma);
+  const x = Math.cos(a) * Math.cos(g) - Math.sin(a) * Math.sin(b) * Math.sin(g);
+  const y = Math.sin(a) * Math.cos(g) + Math.cos(a) * Math.sin(b) * Math.sin(g);
+  return Math.atan2(y, x) * 180 / Math.PI;
+}
+
+function onOrientation(e) {
+  if (e.alpha == null) return;
+  ori = { alpha: e.alpha, beta: e.beta, gamma: e.gamma };
+}
+
+function onMotion(e) {
+  const r = e.rotationRate, a = e.acceleration;
+  if (!r || r.alpha == null) return;
+  mot = { r: [r.alpha, r.beta, r.gamma], a: a && a.x != null ? [a.x, a.y, a.z] : null };
+  if (swing) swing.samples.push({ t: performance.now(), r: mot.r, a: mot.a });
+}
+
+async function start() {
+  try {
+    // iPhone은 버튼을 누른 직후에만 권한을 요청할 수 있다.
+    const asks = [window.DeviceMotionEvent, window.DeviceOrientationEvent]
+      .filter(E => E && E.requestPermission)
+      .map(E => E.requestPermission());
+    const answers = await Promise.all(asks);
+    if (answers.some(a => a !== 'granted')) {
+      $('status').textContent = '센서 권한이 거부됐습니다. 브라우저를 완전히 닫고 다시 열어 허용해 주세요.';
+      return;
+    }
+  } catch (err) {
+    $('status').textContent = '권한 요청 실패: ' + err.message;
+    return;
+  }
+  addEventListener('deviceorientation', onOrientation);
+  addEventListener('devicemotion', onMotion);
+  $('start').disabled = true;
+  $('status').textContent = '센서 신호를 기다리는 중...';
+  setTimeout(() => {
+    if (!mot) {
+      $('status').textContent = '센서 신호가 없습니다. 휴대폰인지, 주소가 https:// 인지 확인해 주세요.';
+    }
+  }, 2000);
+}
+
+function press(e) {
+  e.preventDefault();
+  if (swing) return;
+  $('swing').setPointerCapture(e.pointerId);
+  swing = { t0: performance.now(), samples: [], startHeading: ori ? heading(ori) : null };
+  $('swing').classList.add('on');
+}
+
+function release() {
+  if (!swing) return;
+  const s = swing, now = performance.now();
+  swing = null;
+  $('swing').classList.remove('on');
+  if (s.samples.length < 5) {
+    $('status').textContent = '센서 값이 너무 적습니다. 누른 채로 끝까지 스윙해 주세요.';
+    return;
+  }
+  const mag = v => Math.hypot(...v);
+  const peak = Math.max(...s.samples.map(x => mag(x.r)));
+  let tail = s.samples.filter(x => now - x.t <= 80);
+  if (!tail.length) tail = s.samples.slice(-3);
+  const at = [0, 1, 2].map(i => tail.reduce((sum, x) => sum + x.r[i], 0) / tail.length);
+  const arm = Number($('arm').value);
+  const speed = rad(mag(at)) * arm;
+
+  let dir = '-';
+  if (s.startHeading != null && ori) {
+    const d = ((heading(ori) - s.startHeading + 540) % 360) - 180;
+    dir = `${d >= 0 ? '왼쪽' : '오른쪽'} ${f(Math.abs(d), 1)}°`;
+  }
+  const accs = s.samples.filter(x => x.a).map(x => mag(x.a));
+
+  history.unshift(
+    `#${++count}  스윙 ${f((now - s.t0) / 1000, 2)}초, 샘플 ${s.samples.length}개\n` +
+    `  추정 구속 ${f(speed * 3.6, 1)} km/h\n` +
+    `  놓는 순간 회전 ${f(mag(at))} °/s (최대 ${f(peak)})\n` +
+    `  축별 α ${f(at[0])}  β ${f(at[1])}  γ ${f(at[2])}\n` +
+    `  방향 ${dir}\n` +
+    `  최대 가속도 ${accs.length ? f(Math.max(...accs), 1) + ' m/s²' : '-'}`);
+  history.length = Math.min(history.length, 5);
+  $('result').textContent = history.join('\n\n');
+}
+
+function draw() {
+  if (mot || ori) {
+    if (mot) $('status').textContent = '센서 동작 중';
+    $('swing').disabled = !mot;
+    $('live').textContent =
+      `각도     α ${f(ori?.alpha)}  β ${f(ori?.beta)}  γ ${f(ori?.gamma)}\n` +
+      `회전속도 α ${f(mot?.r[0])}  β ${f(mot?.r[1])}  γ ${f(mot?.r[2])}\n` +
+      `가속도   x ${f(mot?.a?.[0], 1)}  y ${f(mot?.a?.[1], 1)}  z ${f(mot?.a?.[2], 1)}`;
+  }
+  requestAnimationFrame(draw);
+}
+
+$('start').addEventListener('click', start);
+$('swing').addEventListener('pointerdown', press);
+$('swing').addEventListener('pointerup', release);
+$('swing').addEventListener('pointercancel', release);
+$('swing').addEventListener('contextmenu', e => e.preventDefault());
+$('arm').addEventListener('input', () => $('armText').textContent = Number($('arm').value).toFixed(2));
+draw();
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');
+</script>
+</body>
+</html>
