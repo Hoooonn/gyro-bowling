@@ -2,191 +2,364 @@
 <html lang="ko">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
-<title>볼링 센서 테스트</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#111111">
+<title>자이로 볼링</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icon-192.png">
-<meta name="theme-color" content="#111111">
 <style>
   * { box-sizing: border-box; }
-  body { margin: 0; padding: 16px; font-family: system-ui, sans-serif; background: #111; color: #eee;
-         -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
-  h1 { font-size: 20px; margin: 0 0 8px; }
-  h2 { font-size: 15px; margin: 16px 0 6px; color: #9cf; }
-  button { width: 100%; padding: 14px; font-size: 17px; border: 0; border-radius: 10px; background: #2d6cdf; color: #fff; }
-  button:disabled { background: #444; }
-  #swing { height: 130px; background: #d9480f; touch-action: none; margin-top: 12px; }
-  #swing.on { background: #2b8a3e; }
-  pre { margin: 0; padding: 10px; background: #1d1d1d; border-radius: 8px; font-size: 14px; white-space: pre-wrap; }
-  label { display: block; margin-top: 12px; font-size: 14px; }
-  input { width: 100%; }
-  p { font-size: 13px; color: #aaa; margin: 6px 0; }
+  html, body { margin: 0; height: 100%; background: #111; color: #eee; font-family: system-ui, sans-serif;
+               overflow: hidden; overscroll-behavior: none;
+               -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+  body { display: flex; flex-direction: column; height: 100dvh;
+         padding: env(safe-area-inset-top) 12px calc(env(safe-area-inset-bottom) + 10px); }
+  header { display: flex; justify-content: space-between; padding: 8px 2px; font-size: 16px; }
+  #stage { flex: 1; min-height: 0; position: relative; }
+  canvas { position: absolute; width: 100%; height: 100%; touch-action: none; border-radius: 10px; }
+  #msg { min-height: 40px; margin: 6px 0; text-align: center; font-size: 14px; color: #9cf; }
+  .row { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+  .row input { flex: 1; }
+  select { background: #222; color: #eee; border: 0; border-radius: 6px; padding: 4px; }
+  #throw { height: 110px; margin-top: 8px; border: 0; border-radius: 12px; background: #d9480f; color: #fff;
+           font-size: 18px; touch-action: none; }
+  #throw.on { background: #2b8a3e; }
+  #throw:disabled { background: #444; }
 </style>
 </head>
 <body>
-<h1>볼링 센서 테스트</h1>
-<p>⚠ 폰은 절대 손에서 놓지 마세요. 손목 스트랩을 걸고 주변을 비운 뒤 휘두르세요.</p>
-<button id="start">센서 시작</button>
-<p id="status">버튼을 눌러 시작하세요.</p>
-
-<button id="swing" disabled>누른 채 스윙 → 놓을 순간에 손가락 떼기</button>
-<label>팔 길이(어깨~손) <b id="armText">0.65</b> m
-  <input id="arm" type="range" min="0.4" max="0.9" step="0.05" value="0.65">
-</label>
-
-<h2>투구 결과 (최근 5회)</h2>
-<pre id="result">아직 없음</pre>
-
-<button id="save" disabled>기록 저장 (0회)</button>
-<p>스윙 원본 값을 최근 30회까지 보관합니다. 저장하면 폰의 다운로드 폴더에 파일이 생깁니다.</p>
-
-<h2>실시간 값</h2>
-<pre id="live">-</pre>
+<header><b id="frame">1번째 프레임 · 1구</b><span>쓰러뜨린 핀 <b id="total">0</b></span></header>
+<div id="stage"><canvas id="c"></canvas></div>
+<div id="msg">레인을 좌우로 밀어 서는 위치를 정하세요.<br>⚠ 폰은 절대 손에서 놓지 마세요.</div>
+<div class="row">
+  <span>조준 왼쪽</span><input id="aim" type="range" min="-2" max="2" step="0.1" value="0"><span>오른쪽</span>
+  <select id="hand" aria-label="던지는 손"><option value="1">오른손</option><option value="-1">왼손</option></select>
+</div>
+<button id="throw">누른 채 스윙 → 놓을 순간에 손 떼기</button>
 
 <script>
 const $ = id => document.getElementById(id);
+const cv = $('c'), ctx = cv.getContext('2d');
 const rad = d => d * Math.PI / 180;
-const f = (v, n = 0) => v == null ? '-' : v.toFixed(n);
+const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 
-let ori = null, mot = null, swing = null, count = 0;
-const history = [];
-const KEY = 'bowling-records';
-let records = [];
-try { records = JSON.parse(localStorage.getItem(KEY)) || []; } catch {}
-if (records.length) count = records[records.length - 1].n;
+// 길이 단위는 m. x: 레인 좌우(오른쪽 +), y: 파울 라인에서 핀 쪽으로.
+const LANE = 0.525, HEAD = 18.29, END = 19.6;
+const BALL_R = 0.109, PIN_R = 0.06, FALLEN_R = 0.11, BALL_M = 7, PIN_M = 1.5;
 
-// 폰의 가로축(X)이 수평면에서 가리키는 방향(도). 반시계(왼쪽)가 +.
-function heading(o) {
-  const a = rad(o.alpha), b = rad(o.beta), g = rad(o.gamma);
-  const x = Math.cos(a) * Math.cos(g) - Math.sin(a) * Math.sin(b) * Math.sin(g);
-  const y = Math.sin(a) * Math.cos(g) + Math.cos(a) * Math.sin(b) * Math.sin(g);
-  return Math.atan2(y, x) * 180 / Math.PI;
+let pins, ball = null, posX = 0, frame = 1, ballNo = 1, total = 0, elapsed = 0;
+
+function rack() {
+  pins = [];
+  for (let row = 0; row < 4; row++) {
+    for (let i = 0; i <= row; i++) {
+      const x = (i - row / 2) * 0.3048, y = HEAD + row * 0.264;
+      pins.push({ x, y, x0: x, y0: y, vx: 0, vy: 0, down: false, gone: false });
+    }
+  }
+}
+
+/* ---------- 센서 ---------- */
+let ori = null, swing = null, listening = false, lastMotion = 0;
+const yaws = [];   // 이번 실행에서 던진 스윙 방향. 가운데 값을 '똑바로'의 기준으로 삼는다.
+
+// 기기 좌표의 회전 속도를 바닥 기준 좌표의 수평 성분으로 바꾼다.
+function worldXY(r, o) {
+  const a = rad(o[0]), b = rad(o[1]), g = rad(o[2]);
+  const ca = Math.cos(a), sa = Math.sin(a), cb = Math.cos(b), sb = Math.sin(b), cg = Math.cos(g), sg = Math.sin(g);
+  return [
+    (ca * cg - sa * sb * sg) * r[0] - cb * sa * r[1] + (cg * sa * sb + ca * sg) * r[2],
+    (cg * sa + ca * sb * sg) * r[0] + ca * cb * r[1] + (sa * sg - ca * cg * sb) * r[2]
+  ];
 }
 
 function onOrientation(e) {
-  if (e.alpha == null) return;
-  ori = { alpha: e.alpha, beta: e.beta, gamma: e.gamma };
+  if (e.alpha != null) ori = [e.alpha, e.beta, e.gamma];
 }
 
 function onMotion(e) {
-  const r = e.rotationRate, a = e.acceleration;
+  const r = e.rotationRate;
   if (!r || r.alpha == null) return;
-  const g = e.accelerationIncludingGravity;
-  mot = { r: [r.alpha, r.beta, r.gamma], a: a && a.x != null ? [a.x, a.y, a.z] : null,
-          g: g && g.x != null ? [g.x, g.y, g.z] : null };
-  if (swing) swing.samples.push({ t: performance.now(), ...mot, o: ori && [ori.alpha, ori.beta, ori.gamma] });
+  lastMotion = performance.now();
+  // 크롬의 alpha, beta, gamma는 기기의 x, y, z축 회전이다(이 폰의 기록으로 확인).
+  if (swing) swing.samples.push({ t: lastMotion, r: [r.alpha, r.beta, r.gamma], o: ori });
 }
 
-async function start() {
-  try {
-    // iPhone은 버튼을 누른 직후에만 권한을 요청할 수 있다.
-    const asks = [window.DeviceMotionEvent, window.DeviceOrientationEvent]
-      .filter(E => E && E.requestPermission)
-      .map(E => E.requestPermission());
-    const answers = await Promise.all(asks);
-    if (answers.some(a => a !== 'granted')) {
-      $('status').textContent = '센서 권한이 거부됐습니다. 브라우저를 완전히 닫고 다시 열어 허용해 주세요.';
-      return;
-    }
-  } catch (err) {
-    $('status').textContent = '권한 요청 실패: ' + err.message;
-    return;
-  }
+function listen() {
+  if (listening) return;
+  listening = true;
   addEventListener('deviceorientation', onOrientation);
   addEventListener('devicemotion', onMotion);
-  $('start').disabled = true;
-  $('status').textContent = '센서 신호를 기다리는 중...';
-  setTimeout(() => {
-    if (!mot) {
-      $('status').textContent = '센서 신호가 없습니다. 휴대폰인지, 주소가 https:// 인지 확인해 주세요.';
+}
+
+// 스윙 기록 → { kmh, drift(도, 왼쪽 +), hook(-1~1, 왼쪽 +) }. 너무 약하면 null.
+function analyze(samples, now, hand) {
+  const recent = ms => {
+    const s = samples.filter(x => now - x.t <= ms);
+    return s.length ? s : samples.slice(-3);
+  };
+  const avg = (s, i) => s.reduce((sum, x) => sum + x.r[i], 0) / s.length;
+
+  const last = recent(80);
+  const w = Math.hypot(avg(last, 0), avg(last, 1), avg(last, 2));
+  if (w < 80) return null;
+  const kmh = clamp(12 + (w - 150) * 18 / 500, 10, 30);
+
+  // 손목 비틀기: 폰 세로축 회전. 작은 값은 무시한다.
+  const twist = avg(recent(100), 1);
+  const hook = Math.sign(twist) * clamp((Math.abs(twist) - 110) / 240, 0, 1) * hand;
+
+  // 스윙 방향: 센서로는 흔들림이 커서 아주 조금만 반영한다.
+  let x = 0, y = 0;
+  for (const s of recent(350)) {
+    if (!s.o) continue;
+    const v = worldXY(s.r, s.o);
+    x += v[0]; y += v[1];
+  }
+  let drift = 0;
+  if (x || y) {
+    const yaw = Math.atan2(y, x) * 180 / Math.PI;
+    const wrap = d => ((d % 360) + 540) % 360 - 180;
+    if (yaws.length) {
+      const diffs = yaws.map(v => wrap(yaw - v)).sort((a, b) => a - b);
+      drift = clamp(diffs[diffs.length >> 1], -30, 30) * 0.03;
     }
-  }, 2000);
-}
-
-function press(e) {
-  e.preventDefault();
-  if (swing) return;
-  $('swing').setPointerCapture(e.pointerId);
-  swing = { t0: performance.now(), samples: [], startHeading: ori ? heading(ori) : null };
-  $('swing').classList.add('on');
-}
-
-function release() {
-  if (!swing) return;
-  const s = swing, now = performance.now();
-  swing = null;
-  $('swing').classList.remove('on');
-  if (s.samples.length < 5) {
-    $('status').textContent = '센서 값이 너무 적습니다. 누른 채로 끝까지 스윙해 주세요.';
-    return;
+    yaws.push(yaw);
+    if (yaws.length > 7) yaws.shift();
   }
-  const mag = v => Math.hypot(...v);
-  const peak = Math.max(...s.samples.map(x => mag(x.r)));
-  let tail = s.samples.filter(x => now - x.t <= 80);
-  if (!tail.length) tail = s.samples.slice(-3);
-  const at = [0, 1, 2].map(i => tail.reduce((sum, x) => sum + x.r[i], 0) / tail.length);
-  const arm = Number($('arm').value);
-  const speed = rad(mag(at)) * arm;
+  return { kmh, drift, hook };
+}
 
-  let dir = '-';
-  if (s.startHeading != null && ori) {
-    const d = ((heading(ori) - s.startHeading + 540) % 360) - 180;
-    dir = `${d >= 0 ? '왼쪽' : '오른쪽'} ${f(Math.abs(d), 1)}°`;
+/* ---------- 투구와 물리 ---------- */
+function throwBall({ kmh, drift, hook }) {
+  const v = kmh / 3.6;
+  const angle = rad(Number($('aim').value) - drift);
+  ball = { x: posX, y: 0, vx: v * Math.sin(angle), vy: v * Math.cos(angle), hook, gutter: false, done: false };
+  elapsed = 0;
+  const h = Math.abs(hook) < 0.05 ? '없음' : `${hook > 0 ? '왼쪽' : '오른쪽'} ${Math.round(Math.abs(hook) * 100)}%`;
+  $('msg').textContent = `구속 ${kmh.toFixed(1)} km/h · 훅 ${h}`;
+  $('throw').disabled = true;
+}
+
+function collide(a, b, ra, rb, ma, mb) {
+  const dx = b.x - a.x, dy = b.y - a.y, d = Math.hypot(dx, dy), min = ra + rb;
+  if (!d || d >= min) return false;
+  const nx = dx / d, ny = dy / d, over = min - d;
+  a.x -= nx * over * mb / (ma + mb); a.y -= ny * over * mb / (ma + mb);
+  b.x += nx * over * ma / (ma + mb); b.y += ny * over * ma / (ma + mb);
+  const rel = (b.vx - a.vx) * nx + (b.vy - a.vy) * ny;
+  if (rel >= 0) return false;
+  const j = -(1 + 0.75) * rel / (1 / ma + 1 / mb);
+  a.vx -= j * nx / ma; a.vy -= j * ny / ma;
+  b.vx += j * nx / mb; b.vy += j * ny / mb;
+  return true;
+}
+
+function step(dt) {
+  if (!ball) return;
+  elapsed += dt;
+  if (!ball.done) {
+    // 훅은 레인의 기름이 끝나는 40% 지점부터 먹는다.
+    if (!ball.gutter && ball.y > 7.3 && ball.y < HEAD) ball.vx -= 0.0085 * ball.hook * ball.vy * ball.vy * dt;
+    ball.x += ball.vx * dt; ball.y += ball.vy * dt;
+    if (!ball.gutter && Math.abs(ball.x) > LANE && ball.y < HEAD - 0.2) {
+      ball.gutter = true;
+      ball.x = Math.sign(ball.x) * (LANE + 0.11);
+      ball.vx = 0;
+    }
+    if (ball.y > END || Math.abs(ball.x) > 0.9 || ball.vy < 0.4) ball.done = true;
   }
-  const accs = s.samples.filter(x => x.a).map(x => mag(x.a));
 
-  history.unshift(
-    `#${++count}  스윙 ${f((now - s.t0) / 1000, 2)}초, 샘플 ${s.samples.length}개\n` +
-    `  추정 구속 ${f(speed * 3.6, 1)} km/h\n` +
-    `  놓는 순간 회전 ${f(mag(at))} °/s (최대 ${f(peak)})\n` +
-    `  축별 α ${f(at[0])}  β ${f(at[1])}  γ ${f(at[2])}\n` +
-    `  방향 ${dir}\n` +
-    `  최대 가속도 ${accs.length ? f(Math.max(...accs), 1) + ' m/s²' : '-'}`);
-  history.length = Math.min(history.length, 5);
-  $('result').textContent = history.join('\n\n');
+  const live = pins.filter(p => !p.gone);
+  for (const p of live) {
+    p.x += p.vx * dt; p.y += p.vy * dt;
+    const s = Math.hypot(p.vx, p.vy);
+    if (s) {
+      const k = Math.max(0, s - 2.2 * dt) / s;
+      p.vx *= k; p.vy *= k;
+    }
+    if (Math.hypot(p.x - p.x0, p.y - p.y0) > 0.05) p.down = true;
+    if (Math.abs(p.x) > 0.75 || p.y > END + 0.3) { p.gone = true; p.down = true; }
+  }
+  const radius = p => p.down ? FALLEN_R : PIN_R;
+  for (let i = 0; i < live.length; i++) {
+    const p = live[i];
+    if (!ball.done && !ball.gutter) collide(ball, p, BALL_R, radius(p), BALL_M, PIN_M);
+    for (let j = i + 1; j < live.length; j++) collide(p, live[j], radius(p), radius(live[j]), PIN_M, PIN_M);
+  }
 
-  records.push({ n: count, at: new Date().toISOString(), arm, duration: now - s.t0,
-    samples: s.samples.map(x => ({ ...x, t: x.t - s.t0 })) });
-  records = records.slice(-30);
-  try { localStorage.setItem(KEY, JSON.stringify(records)); } catch {}
-  showSave();
+  const still = live.every(p => Math.hypot(p.vx, p.vy) < 0.05);
+  if ((ball.done && still && elapsed > 0.5) || elapsed > 12) finish();
 }
 
-function showSave() {
-  $('save').textContent = `기록 저장 (${records.length}회)`;
-  $('save').disabled = !records.length;
+function finish() {
+  const got = pins.filter(p => p.down).length;
+  const all = got === pins.length;          // 세워져 있던 핀을 모두 쓰러뜨렸는지
+  total += got;
+  const strike = ballNo === 1 && all;
+  const spare = ballNo === 2 && all;
+  const result = strike ? '스트라이크!' : spare ? '스페어!' : ball.gutter && !got ? '도랑' : `${got}핀`;
+  $('msg').textContent += ` → ${result}`;
+  if (strike || ballNo === 2) {
+    frame++; ballNo = 1;
+    rack();
+  } else {
+    ballNo = 2;
+    pins = pins.filter(p => !p.down);   // 쓰러진 핀은 치운다
+    pins.forEach(p => { p.vx = p.vy = 0; });
+  }
+  ball = null;
+  $('total').textContent = total;
+  $('frame').textContent = `${frame}번째 프레임 · ${ballNo}구`;
+  $('throw').disabled = false;
 }
 
-function save() {
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(new Blob([JSON.stringify(records)], { type: 'application/json' }));
-  a.download = `bowling-${Date.now()}.json`;
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+/* ---------- 그리기 ---------- */
+let W = 0, H = 0;
+function resize() {
+  const r = cv.getBoundingClientRect(), d = devicePixelRatio || 1;
+  W = r.width; H = r.height;
+  cv.width = W * d; cv.height = H * d;
+  ctx.setTransform(d, 0, 0, d, 0, 0);
 }
 
 function draw() {
-  if (mot || ori) {
-    if (mot) $('status').textContent = '센서 동작 중';
-    $('swing').disabled = !mot;
-    $('live').textContent =
-      `각도     α ${f(ori?.alpha)}  β ${f(ori?.beta)}  γ ${f(ori?.gamma)}\n` +
-      `회전속도 α ${f(mot?.r[0])}  β ${f(mot?.r[1])}  γ ${f(mot?.r[2])}\n` +
-      `가속도   x ${f(mot?.a?.[0], 1)}  y ${f(mot?.a?.[1], 1)}  z ${f(mot?.a?.[2], 1)}`;
+  const camY = ball ? clamp(ball.y - 2.5, -2.5, 13.5) : -2.5;
+  const F = Math.min(W * 2.1, H * 1.5), horizon = H * 0.12, camH = (H * 0.86) * 2.5 / F;
+  const P = (x, y, h = 0) => {
+    const z = Math.max(0.6, y - camY);
+    return [W / 2 + x * F / z, horizon + (camH - h) * F / z, F / z];
+  };
+  const quad = (x1, x2, y1, y2, color) => {
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    [[x1, y1], [x2, y1], [x2, y2], [x1, y2]].forEach(([x, y], i) => {
+      const p = P(x, y);
+      i ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1]);
+    });
+    ctx.fill();
+  };
+  const circle = (x, y, r, color) => {
+    ctx.fillStyle = color;
+    ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill();
+  };
+
+  ctx.fillStyle = '#191b22'; ctx.fillRect(0, 0, W, H);
+  const near = Math.max(camY + 0.8, -1.2);
+  quad(-LANE - 0.23, LANE + 0.23, near, END, '#30333d');
+  quad(-LANE, LANE, near, END, '#c99a5b');
+  for (let i = -3; i <= 3; i++) quad(i * 0.14 - 0.004, i * 0.14 + 0.004, near, END, '#b5884d');
+  if (near < 0) quad(-LANE, LANE, -0.04, 0.04, '#a33');
+  for (let i = -2; i <= 2; i++) {          // 조준 화살표
+    const y = 4.6 + (2 - Math.abs(i)) * 0.35;
+    if (y - camY > 0.8) quad(i * 0.18 - 0.02, i * 0.18 + 0.02, y, y + 0.3, '#5a3b1c');
   }
-  requestAnimationFrame(draw);
+
+  if (!ball) {                             // 조준선
+    const t = Math.tan(rad(Number($('aim').value)));
+    for (let y = 0.5; y < 9; y += 0.6) {
+      const p = P(posX + t * y, y);
+      circle(p[0], p[1], Math.max(1.5, 0.018 * p[2]), '#fff9');
+    }
+  }
+
+  const things = pins.filter(p => !p.gone).map(p => ({ y: p.y, pin: p }));
+  things.push({ y: ball ? ball.y : 0, ball: true });
+  things.sort((a, b) => b.y - a.y);
+  for (const t of things) {
+    if (t.y - camY < 0.8) continue;
+    if (t.ball) {
+      const x = ball ? ball.x : posX, y = ball ? ball.y : 0;
+      if (y > END) continue;
+      const p = P(x, y, BALL_R), r = BALL_R * p[2];
+      circle(p[0], p[1], r, '#2d6cdf');
+      circle(p[0] - r * 0.1, p[1] - r * 0.4, r * 0.13, '#0b1d44');
+      circle(p[0] + r * 0.3, p[1] - r * 0.3, r * 0.13, '#0b1d44');
+    } else {
+      const q = t.pin, p = P(q.x, q.y), s = p[2];
+      ctx.fillStyle = q.down ? '#bbb' : '#fff';
+      ctx.beginPath();
+      if (q.down) {
+        ctx.ellipse(p[0], p[1] - 0.05 * s, 0.17 * s, 0.05 * s, Math.atan2(q.y0 - q.y, q.x - q.x0), 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        ctx.ellipse(p[0], p[1] - 0.12 * s, 0.062 * s, 0.12 * s, 0, 0, Math.PI * 2);
+        ctx.fill();
+        circle(p[0], p[1] - 0.29 * s, 0.036 * s, '#fff');
+        ctx.fillStyle = '#c33';
+        ctx.fillRect(p[0] - 0.03 * s, p[1] - 0.245 * s, 0.06 * s, 0.018 * s);
+      }
+    }
+  }
+
+  // 남은 핀 표시
+  ctx.fillStyle = '#0009'; ctx.fillRect(W - 76, 8, 68, 60);
+  for (let row = 0; row < 4; row++) {
+    for (let i = 0; i <= row; i++) {
+      const x0 = (i - row / 2) * 0.3048, y0 = HEAD + row * 0.264;
+      const up = pins.some(p => p.x0 === x0 && p.y0 === y0 && !p.down);
+      circle(W - 42 + x0 * 55, 56 - row * 13, 4.5, up ? '#fff' : '#555');
+    }
+  }
 }
 
-$('start').addEventListener('click', start);
-$('swing').addEventListener('pointerdown', press);
-$('swing').addEventListener('pointerup', release);
-$('swing').addEventListener('pointercancel', release);
-$('swing').addEventListener('contextmenu', e => e.preventDefault());
-$('arm').addEventListener('input', () => $('armText').textContent = Number($('arm').value).toFixed(2));
-$('save').addEventListener('click', save);
-showSave();
-draw();
-if('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');
+/* ---------- 조작 ---------- */
+let dragX = null;
+cv.addEventListener('pointerdown', e => { if (!ball) { dragX = e.clientX; cv.setPointerCapture(e.pointerId); } });
+cv.addEventListener('pointermove', e => {
+  if (dragX == null || ball) return;
+  posX = clamp(posX + (e.clientX - dragX) / W * 1.2, -0.45, 0.45);
+  dragX = e.clientX;
+});
+cv.addEventListener('pointerup', () => dragX = null);
+cv.addEventListener('pointercancel', () => dragX = null);
+
+const btn = $('throw');
+btn.addEventListener('pointerdown', async e => {
+  e.preventDefault();
+  if (ball || swing) return;
+  if (!listening) {                        // iPhone: 첫 터치에서 권한 요청
+    const E = [window.DeviceMotionEvent, window.DeviceOrientationEvent].filter(x => x && x.requestPermission);
+    const answers = await Promise.all(E.map(x => x.requestPermission()));
+    if (answers.every(a => a === 'granted')) { listen(); $('msg').textContent = '센서를 켰습니다. 다시 눌러 던지세요.'; }
+    else $('msg').textContent = '센서 권한이 거부됐습니다.';
+    return;
+  }
+  btn.setPointerCapture(e.pointerId);
+  swing = { samples: [] };
+  btn.classList.add('on');
+});
+btn.addEventListener('pointerup', () => {
+  if (!swing) return;
+  const s = swing.samples, now = performance.now();
+  swing = null;
+  btn.classList.remove('on');
+  if (s.length < 5) {
+    $('msg').textContent = lastMotion ? '누른 채로 끝까지 스윙해 주세요.' : '센서 신호가 없습니다. 휴대폰에서 열어 주세요.';
+    return;
+  }
+  const shot = analyze(s, now, Number($('hand').value));
+  if (shot) throwBall(shot);
+  else $('msg').textContent = '스윙이 너무 약합니다. 다시 던지세요.';
+});
+btn.addEventListener('pointercancel', () => { swing = null; btn.classList.remove('on'); });
+btn.addEventListener('contextmenu', e => e.preventDefault());
+
+if (!(window.DeviceMotionEvent && DeviceMotionEvent.requestPermission)) listen();
+addEventListener('resize', resize);
+new ResizeObserver(resize).observe($('stage'));
+
+let prev = performance.now();
+function loop(now) {
+  let dt = Math.min(0.05, (now - prev) / 1000);
+  prev = now;
+  for (; dt > 0; dt -= 0.004) step(Math.min(dt, 0.004));
+  draw();
+  requestAnimationFrame(loop);
+}
+rack(); resize(); requestAnimationFrame(loop);
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');
 </script>
 </body>
 </html>
