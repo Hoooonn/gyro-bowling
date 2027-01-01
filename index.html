@@ -198,7 +198,7 @@ function spin(b, dt) {
 }
 
 /* ---------- 소리(파일 없이 직접 합성) ---------- */
-let audio = null, noise, rollGain, rollFilter, lastClack = 0;
+let audio = null, noise, rollGain, rollFilter, lastClack = 0, lastStrength = 0;
 
 // 브라우저는 화면을 누른 직후에만 소리를 켤 수 있다.
 function startAudio() {
@@ -236,8 +236,9 @@ function rollSound() {
 function clack(strength) {
   if (!audio || strength < 0.25) return;
   const t = audio.currentTime;
-  if (t - lastClack < 0.025) return;
-  lastClack = t;
+  // 짧은 간격의 충돌음은 줄이되, 훨씬 센 충돌은 앞의 약한 소리에 가리지 않게 낸다.
+  if (t - lastClack < 0.025 && strength < lastStrength * 2) return;
+  lastClack = t; lastStrength = strength;
 
   const out = audio.createGain();
   out.gain.setValueAtTime(Math.min(1, 0.15 + strength * 0.14), t);
@@ -260,7 +261,12 @@ function clack(strength) {
   knock.start(t); knock.stop(t + 0.09);
 }
 
-document.addEventListener('visibilitychange', () => { if (document.hidden && audio) audio.suspend(); });
+// 화면이 가려지면 소리를 멈추고, 돌아오면 다시 켠다.
+document.addEventListener('visibilitychange', () => {
+  if (!audio) return;
+  if (document.hidden) audio.suspend();
+  else audio.resume();
+});
 
 /* ---------- 투구와 물리 ---------- */
 function throwBall({ kmh, drift, hook }) {
@@ -478,6 +484,8 @@ function draw() {
       if (y > END) continue;
       const p = P(x, y, BALL_R), r = BALL_R * p[2];
       circle(p[0], p[1], r, '#2d6cdf');
+      ctx.save();
+      ctx.beginPath(); ctx.arc(p[0], p[1], r, 0, Math.PI * 2); ctx.clip();   // 무늬가 공 밖으로 안 나가게
       for (const m of surface) {
         const [mx, my, mz] = m.p;
         const facing = -my * 0.89 + mz * 0.45;      // 카메라는 뒤쪽 위에서 본다
@@ -488,6 +496,7 @@ function draw() {
         ctx.ellipse(p[0] + dx, p[1] + dy, m.size * r * facing, m.size * r, Math.atan2(dy, dx), 0, Math.PI * 2);
         ctx.fill();
       }
+      ctx.restore();
       circle(p[0] - r * 0.38, p[1] - r * 0.42, r * 0.16, '#fff3');   // 반사광은 돌지 않는다
     } else {
       const q = t.pin, p = P(q.x, q.y), s = p[2];
