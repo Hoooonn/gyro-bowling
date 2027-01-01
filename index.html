@@ -15,7 +15,17 @@
                -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
   body { display: flex; flex-direction: column; height: 100dvh;
          padding: env(safe-area-inset-top) 12px calc(env(safe-area-inset-bottom) + 10px); }
-  header { display: flex; justify-content: space-between; padding: 8px 2px; font-size: 16px; }
+  header { padding: 8px 2px 6px; font-size: 16px; }
+  #board { display: grid; grid-template-columns: repeat(9, 2fr) 3fr 2.6fr; gap: 1px; margin-bottom: 8px;
+           background: #0a1a55; border: 1px solid #0a1a55; font-weight: 700; text-align: center; white-space: nowrap; }
+  #board > div { display: flex; align-items: center; justify-content: center; min-width: 0; overflow: hidden; }
+  #board .no { height: 20px; background: #0d4f4a; color: #4dffa6; font-size: 13px; }
+  #board .marks { height: 28px; background: #c4eef2; color: #111; font-size: 13px; }
+  #board .marks span { flex: 1; }
+  #board .sum { height: 28px; background: #1793dd; color: #fff; font-size: 12px; }
+  #board .tot { grid-column: 11; grid-row: 2 / 4; background: #1d3fc0; color: #fff; font-size: 16px; }
+  #board .now { background: #ffe066; color: #111; }
+  #board svg { width: 13px; height: 13px; fill: #111; }
   #stage { flex: 1; min-height: 0; position: relative; }
   canvas { position: absolute; width: 100%; height: 100%; touch-action: none; border-radius: 10px; }
   #msg { min-height: 40px; margin: 6px 0; text-align: center; font-size: 14px; color: #9cf; }
@@ -39,7 +49,8 @@
 </style>
 </head>
 <body>
-<header><b id="frame">1번째 프레임 · 1구</b><span>쓰러뜨린 핀 <b id="total">0</b></span></header>
+<header><b id="frame">1번째 프레임 · 1구</b></header>
+<div id="board"></div>
 <div id="stage"><canvas id="c"></canvas></div>
 <div id="msg">레인을 좌우로 밀어 서는 위치를 정하세요.<br>⚠ 폰은 절대 손에서 놓지 마세요.</div>
 <div class="row">
@@ -64,9 +75,11 @@ const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 const LANE = 0.525, HEAD = 18.29, END = 19.6;
 const BALL_R = 0.109, PIN_R = 0.06, FALLEN_R = 0.11, BALL_M = 7, PIN_M = 1.5;
 
-let pins, ball = null, posX = 0, frame = 1, ballNo = 1, total = 0, elapsed = 0;
+let pins, ball = null, posX = 0, frame = 1, ballNo = 1, elapsed = 0, fresh = true, over = false;
+let rolls = [];   // 투구마다 쓰러뜨린 핀 수. 점수는 여기서 계산한다.
 
 function rack() {
+  fresh = true;                            // 새로 세운 10핀
   pins = [];
   for (let row = 0; row < 4; row++) {
     for (let i = 0; i <= row; i++) {
@@ -209,26 +222,96 @@ function step(dt) {
   if ((ball.done && still && elapsed > 0.5) || elapsed > 12) finish();
 }
 
+// rolls → 프레임별 표시(marks)와 누적 점수(sums). 보너스가 정해지지 않은 프레임부터는 비워 둔다.
+function scoreGame(r) {
+  const marks = [], sums = [];
+  const num = n => n === 0 ? '-' : String(n);
+  let i = 0, total = 0, open = true;
+  const add = (done, pts) => {
+    if (open && done) { total += pts; sums.push(total); } else open = false;
+  };
+  for (let f = 0; f < 9; f++) {
+    const a = r[i], b = r[i + 1], c = r[i + 2];
+    if (a === 10) {
+      marks.push(['X']);
+      add(c !== undefined, 10 + b + c);
+      i += 1;
+    } else {
+      const m = a === undefined ? [] : [num(a)];
+      if (b !== undefined) m.push(a + b === 10 ? '/' : num(b));
+      marks.push(m);
+      if (a + b === 10) add(c !== undefined, 10 + c);
+      else add(b !== undefined, a + b);
+      i += 2;
+    }
+  }
+  const t = r.slice(i), m = [];
+  let standing = 10;                       // 10프레임: 핀을 다 쓰러뜨리면 다시 10개를 세운다
+  for (const n of t) {
+    if (n === standing) { m.push(standing === 10 ? 'X' : '/'); standing = 10; }
+    else { m.push(num(n)); standing -= n; }
+  }
+  marks.push(m);
+  const need = t[0] === 10 || t[0] + t[1] === 10 ? 3 : 2;
+  add(t.length >= need, t.reduce((x, y) => x + y, 0));
+  return { marks, sums, total, done: t.length >= need };
+}
+
+const BOWTIE = '<svg viewBox="0 0 10 10" aria-label="스트라이크"><path d="M0 0L5 5L10 0V10L5 5L0 10Z"/></svg>';
+function showScore() {
+  const { marks, sums, total } = scoreGame(rolls);
+  const cell = (cls, html) => `<div class="${cls}">${html}</div>`;
+  let h = '';
+  for (let f = 0; f < 10; f++) h += cell(!over && f === frame - 1 ? 'no now' : 'no', f + 1);
+  h += cell('no', '계');
+  for (let f = 0; f < 10; f++) {
+    const balls = f === 9 ? 3 : 2;
+    const m = marks[f].map(x => x === 'X' ? BOWTIE : x);
+    if (f < 9 && m[0] === BOWTIE) h += cell('marks', BOWTIE);
+    else h += cell('marks', Array.from({ length: balls }, (_, k) => `<span>${m[k] ?? ''}</span>`).join(''));
+  }
+  h += cell('tot', sums.length ? total : '');
+  for (let f = 0; f < 10; f++) h += cell('sum', sums[f] ?? '');
+  $('board').innerHTML = h;
+}
+
 function finish() {
   const got = pins.filter(p => p.down).length;
   const all = got === pins.length;          // 세워져 있던 핀을 모두 쓰러뜨렸는지
-  total += got;
-  const strike = ballNo === 1 && all;
-  const spare = ballNo === 2 && all;
-  const result = strike ? '스트라이크!' : spare ? '스페어!' : ball.gutter && !got ? '도랑' : `${got}핀`;
+  rolls.push(got);
+  const result = all ? (fresh ? '스트라이크!' : '스페어!') : ball.gutter && !got ? '도랑' : `${got}핀`;
   $('msg').textContent += ` → ${result}`;
-  if (strike || ballNo === 2) {
+
+  const game = scoreGame(rolls);
+  const next = frame < 10 && ((all && fresh) || ballNo === 2);
+  if (game.done) {
+    over = true;
+    $('msg').textContent += ` · 게임 종료, 총점 ${game.total}`;
+  } else if (next) {
     frame++; ballNo = 1;
     rack();
   } else {
-    ballNo = 2;
-    pins = pins.filter(p => !p.down);   // 쓰러진 핀은 치운다
-    pins.forEach(p => { p.vx = p.vy = 0; });
+    ballNo++;
+    if (all) rack();                         // 10프레임의 보너스 투구
+    else {
+      fresh = false;
+      pins = pins.filter(p => !p.down);     // 쓰러진 핀은 치운다
+      pins.forEach(p => { p.vx = p.vy = 0; });
+    }
   }
   ball = null;
-  $('total').textContent = total;
-  $('frame').textContent = `${frame}번째 프레임 · ${ballNo}구`;
+  showScore();
+  $('frame').textContent = over ? '게임 종료' : `${frame}번째 프레임 · ${ballNo}구`;
+  $('throw').textContent = over ? '새 게임' : '투구 준비';
   $('throw').disabled = false;
+}
+
+function newGame() {
+  rolls = []; frame = 1; ballNo = 1; over = false;
+  rack(); showScore();
+  $('frame').textContent = '1번째 프레임 · 1구';
+  $('throw').textContent = '투구 준비';
+  $('msg').textContent = '새 게임을 시작합니다.';
 }
 
 /* ---------- 그리기 ---------- */
@@ -337,6 +420,7 @@ const WARN = '⚠ 폰은 절대 손에서 놓지 마세요.';
 
 btn.addEventListener('click', async () => {
   if (ball) return;
+  if (over) { newGame(); return; }
   if (!listening) {                        // iPhone: 첫 터치에서 권한 요청
     const E = [window.DeviceMotionEvent, window.DeviceOrientationEvent].filter(x => x && x.requestPermission);
     const answers = await Promise.all(E.map(x => x.requestPermission()));
@@ -395,7 +479,7 @@ function loop(now) {
   draw();
   requestAnimationFrame(loop);
 }
-rack(); resize(); requestAnimationFrame(loop);
+rack(); showScore(); resize(); requestAnimationFrame(loop);
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');
 </script>
 </body>
