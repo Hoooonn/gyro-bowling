@@ -16,8 +16,9 @@
   body { display: flex; flex-direction: column; height: 100dvh;
          padding: env(safe-area-inset-top) 12px calc(env(safe-area-inset-bottom) + 10px); }
   header { display: flex; justify-content: space-between; align-items: center; padding: 6px 2px; font-size: 16px; }
-  #custom { padding: 6px 12px; border: 0; border-radius: 8px; background: #2d3a55; color: #fff; font-size: 13px; }
-  #custom:disabled { opacity: .4; }
+  #tools { display: flex; gap: 6px; }
+  #tools button { padding: 6px 10px; border: 0; border-radius: 8px; background: #2d3a55; color: #fff; font-size: 13px; }
+  #tools #reset.sure { background: #c92a2a; }
   #shop { position: fixed; inset: 0; z-index: 9; display: flex; flex-direction: column; gap: 10px; background: #111;
           padding: calc(env(safe-area-inset-top) + 12px) 16px calc(env(safe-area-inset-bottom) + 12px); overflow-y: auto; }
   #shop[hidden] { display: none; }
@@ -60,7 +61,7 @@
 </style>
 </head>
 <body>
-<header><b id="frame">1번째 프레임 · 1구</b><button id="custom">공 꾸미기</button></header>
+<header><b id="frame">1번째 프레임 · 1구</b><span id="tools"><button id="mute"></button><button id="reset">처음부터</button><button id="custom">공 꾸미기</button></span></header>
 <div id="board"></div>
 <div id="stage"><canvas id="c"></canvas></div>
 <div id="msg">레인을 좌우로 밀어 서는 위치를 정하세요.<br>⚠ 폰은 절대 손에서 놓지 마세요.</div>
@@ -184,7 +185,7 @@ function analyze(samples, now, hand) {
 /* 공 꾸미기: 고른 값은 폰에 저장한다. */
 const COLORS = { 파랑: '#2d6cdf', 빨강: '#d6333f', 초록: '#1f9d55', 보라: '#7b3fd1', 주황: '#f08c00', 분홍: '#e64980', 검정: '#222222', 하양: '#e9ecef' };
 const ACCENTS = { 하늘: '#8fb4ff', 하양: '#ffffff', 노랑: '#ffd43b', 검정: '#111111', 빨강: '#ff6b6b', 연두: '#8ce99a', 보라: '#b197fc', 분홍: '#faa2c1' };
-const PATTERNS = { dots: '점', stripes: '줄무늬', stars: '별', plain: '민무늬' };
+const PATTERNS = { dots: '점', stripes: '두 줄', band: '굵은 띠', swirl: '소용돌이', stars: '별', hearts: '하트', bolts: '번개', plain: '민무늬' };
 const skin = { color: COLORS.파랑, accent: ACCENTS.하늘, pattern: 'dots' };
 try {
   const saved = JSON.parse(localStorage.getItem('bowling-ball')) || {};
@@ -194,21 +195,43 @@ try {
 } catch {}
 
 const SPOTS = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, -1], [0.6, 0.6, -0.5], [-0.6, -0.6, -0.5], [-0.7, 0.7, 0.2], [0.7, -0.7, 0.1]];
-// 기울어진 두 줄: 작은 점을 원을 따라 촘촘히 놓는다.
-function stripeMarks() {
+// 기울어진 줄: 작은 점을 원을 따라 촘촘히 놓는다. heights는 줄의 위치, 붙여 놓으면 굵은 띠가 된다.
+function stripeMarks(heights, size, count) {
   const n = [0.5, 0.3, 0.81], u = [0.85, 0, -0.53], v = [-0.16, 0.95, -0.26], marks = [];
-  for (const h of [0.35, -0.35]) {
-    for (let i = 0; i < 48; i++) {
-      const t = i / 48 * Math.PI * 2, w = Math.sqrt(1 - h * h);
-      marks.push({ p: [0, 1, 2].map(k => n[k] * h + w * (u[k] * Math.cos(t) + v[k] * Math.sin(t))), size: 0.11 });
+  for (const h of heights) {
+    for (let i = 0; i < count; i++) {
+      const t = i / count * Math.PI * 2, w = Math.sqrt(1 - h * h);
+      marks.push({ p: [0, 1, 2].map(k => n[k] * h + w * (u[k] * Math.cos(t) + v[k] * Math.sin(t))), size });
     }
   }
   return marks;
 }
+// 위에서 아래로 감아 내려가는 나선
+function swirlMarks() {
+  return Array.from({ length: 160 }, (_, i) => {
+    const z = 1 - 2 * i / 159, a = i / 159 * Math.PI * 6, w = Math.sqrt(1 - z * z);
+    return { p: [w * Math.cos(a), w * Math.sin(a), z], size: 0.1 };
+  });
+}
+// 점 대신 그리는 모양(반지름 1 기준, 아래가 +y)
+const SHAPES = {
+  stars: Array.from({ length: 10 }, (_, i) => {
+    const a = i * Math.PI / 5 - Math.PI / 2, d = i % 2 ? 0.45 : 1;
+    return [Math.cos(a) * d, Math.sin(a) * d];
+  }),
+  hearts: Array.from({ length: 32 }, (_, i) => {
+    const t = i / 32 * Math.PI * 2;
+    return [16 * Math.sin(t) ** 3 / 16, -(13 * Math.cos(t) - 5 * Math.cos(2 * t) - 2 * Math.cos(3 * t) - Math.cos(4 * t)) / 16];
+  }),
+  bolts: [[0.15, -1.15], [-0.65, 0.15], [-0.08, 0.15], [-0.3, 1.15], [0.65, -0.25], [0.08, -0.25], [0.5, -1.15]]
+};
 function patternMarks() {
   if (skin.pattern === 'plain') return [];
-  if (skin.pattern === 'stripes') return stripeMarks();
-  if (skin.pattern === 'stars') return [...SPOTS, [0.5, -0.6, 0.6], [-0.7, -0.4, 0.5], [0.4, 0.5, 0.75]].map(p => ({ p, size: 0.27, star: true }));
+  if (skin.pattern === 'stripes') return stripeMarks([0.35, -0.35], 0.11, 48);
+  if (skin.pattern === 'band') return stripeMarks([-0.22, -0.11, 0, 0.11, 0.22], 0.12, 80);
+  if (skin.pattern === 'swirl') return swirlMarks();
+  const shape = SHAPES[skin.pattern];
+  if (shape) return [...SPOTS, [0.5, -0.6, 0.6], [-0.7, -0.4, 0.5], [0.4, 0.5, 0.75]].map(p => ({ p, size: 0.27, shape }));
   return SPOTS.map((p, i) => ({ p, size: i % 2 ? 0.2 : 0.3 }));
 }
 const HOLES = [
@@ -244,7 +267,9 @@ function spin(b, dt) {
 }
 
 /* ---------- 소리(파일 없이 직접 합성) ---------- */
-let audio = null, master, noise, rollGain, rollFilter, rollBeat, lastClack = 0, lastStrength = 0;
+let muted = false;
+try { muted = localStorage.getItem('bowling-mute') === '1'; } catch {}
+let audio = null, volume, master, noise, rollGain, rollFilter, rollBeat, lastClack = 0, lastStrength = 0;
 
 // 브라우저는 화면을 누른 직후에만 소리를 켤 수 있다.
 function startAudio() {
@@ -253,7 +278,9 @@ function startAudio() {
   if (!audio) {
     audio = new Ctx();
     master = audio.createDynamicsCompressor();     // 여러 소리가 겹쳐도 깨지지 않게
-    master.connect(audio.destination);
+    volume = audio.createGain();
+    volume.gain.value = muted ? 0 : 1;
+    master.connect(volume).connect(audio.destination);
     noise = audio.createBuffer(1, audio.sampleRate * 2, audio.sampleRate);
     const data = noise.getChannelData(0);
     for (let i = 0; i < data.length; i++) data[i] = Math.random() * 2 - 1;
@@ -413,7 +440,7 @@ function step(dt) {
     const p = live[i];
     if (!ball.done && !ball.gutter) {
       const hit = collide(ball, p, BALL_R, radius(p), BALL_M, PIN_M);
-      if (hit && !ball.crashed) { ball.crashed = true; crash(hit, pins.length); }
+      if (hit && !ball.crashed) { ball.crashed = true; crash(hit, pins.length); buzz(pins.length); }
       else clack(hit);
     }
     for (let j = i + 1; j < live.length; j++) clack(collide(p, live[j], radius(p), radius(live[j]), PIN_M, PIN_M));
@@ -421,6 +448,12 @@ function step(dt) {
 
   const still = live.every(p => Math.hypot(p.vx, p.vy) < 0.05);
   if ((ball.done && still && elapsed > 0.5) || elapsed > 12) finish();
+}
+
+// 공이 처음 핀을 칠 때 진동한다. 남은 핀이 적으면 짧게. 음소거 중에는 울리지 않는다.
+function buzz(pinCount) {
+  if (muted || !navigator.vibrate) return;
+  navigator.vibrate(pinCount > 3 ? [90, 40, 60, 30, 40] : [70]);
 }
 
 // rolls → 프레임별 표시(marks)와 누적 점수(sums). 보너스가 정해지지 않은 프레임부터는 비워 둔다.
@@ -510,6 +543,8 @@ function finish() {
 }
 
 function newGame() {
+  ball = null; resetSurface();              // 굴러가는 중에 초기화해도 멈춘다
+  $('throw').disabled = false;
   rolls = []; frame = 1; ballNo = 1; over = false;
   rack(); showScore();
   $('frame').textContent = '1번째 프레임 · 1구';
@@ -532,14 +567,11 @@ function drawBall(g, cx, cy, r) {
     const dx = mx * r, dy = -(my * 0.45 + mz * 0.89) * r, angle = Math.atan2(dy, dx), size = m.size * r;
     g.fillStyle = m.hole ? '#000b' : skin.accent;
     g.beginPath();                              // 가장자리로 갈수록 납작하게
-    if (m.star) {
+    if (m.shape) {
       g.save();
       g.translate(cx + dx, cy + dy);
       g.rotate(angle); g.scale(facing, 1); g.rotate(-angle);
-      for (let i = 0; i < 10; i++) {
-        const a = i * Math.PI / 5 - Math.PI / 2, d = i % 2 ? size * 0.45 : size;
-        g[i ? 'lineTo' : 'moveTo'](Math.cos(a) * d, Math.sin(a) * d);
-      }
+      m.shape.forEach(([x, y], i) => g[i ? 'lineTo' : 'moveTo'](x * size, y * size));
       g.restore();
     } else {
       g.ellipse(cx + dx, cy + dy, size * facing, size, angle, 0, Math.PI * 2);
@@ -741,6 +773,39 @@ pad.addEventListener('pointercancel', e => {
 });
 pad.addEventListener('contextmenu', e => e.preventDefault());
 $('back').addEventListener('click', () => { if (!swing) pad.hidden = true; });
+
+// 음소거: 소리와 진동을 함께 끈다. 앱을 다시 열어도 기억한다.
+function showMute() {
+  $('mute').textContent = muted ? '🔇' : '🔊';
+  $('mute').setAttribute('aria-label', muted ? '소리 켜기' : '음소거');
+}
+showMute();
+$('mute').addEventListener('click', () => {
+  muted = !muted;
+  if (volume) volume.gain.value = muted ? 0 : 1;
+  if (muted && navigator.vibrate) navigator.vibrate(0);
+  try { localStorage.setItem('bowling-mute', muted ? '1' : '0'); } catch {}
+  showMute();
+});
+
+// 처음부터: 실수로 눌러 점수가 날아가지 않게 3초 안에 두 번 눌러야 한다.
+let sureTimer = 0;
+function unsure() {
+  clearTimeout(sureTimer);
+  sureTimer = 0;
+  $('reset').textContent = '처음부터';
+  $('reset').classList.remove('sure');
+}
+$('reset').addEventListener('click', () => {
+  if (!sureTimer) {
+    $('reset').textContent = '한 번 더';
+    $('reset').classList.add('sure');
+    sureTimer = setTimeout(unsure, 3000);
+    return;
+  }
+  unsure();
+  newGame();
+});
 
 // 던지는 손은 앱을 다시 열어도 기억한다.
 try { $('hand').value = localStorage.getItem('bowling-hand') || '-1'; } catch {}
