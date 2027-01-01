@@ -22,10 +22,17 @@
   .row { display: flex; align-items: center; gap: 8px; font-size: 13px; }
   .row input { flex: 1; }
   select { background: #222; color: #eee; border: 0; border-radius: 6px; padding: 4px; }
-  #throw { height: 110px; margin-top: 8px; border: 0; border-radius: 12px; background: #d9480f; color: #fff;
-           font-size: 18px; touch-action: none; }
-  #throw.on { background: #2b8a3e; }
+  #throw { height: 70px; margin-top: 8px; border: 0; border-radius: 12px; background: #d9480f; color: #fff;
+           font-size: 18px; }
   #throw:disabled { background: #444; }
+  #pad { position: fixed; inset: 0; z-index: 10; display: flex; flex-direction: column; align-items: center;
+         justify-content: center; gap: 16px; padding: 24px; text-align: center; background: #d9480f; color: #fff;
+         touch-action: none; }
+  #pad[hidden] { display: none; }
+  #pad.on { background: #2b8a3e; }
+  #pad b { font-size: 24px; }
+  #back { position: absolute; top: calc(env(safe-area-inset-top) + 12px); right: 12px; padding: 10px 16px;
+          border: 0; border-radius: 8px; background: #0006; color: #fff; font-size: 15px; }
 </style>
 </head>
 <body>
@@ -36,7 +43,13 @@
   <span>조준 왼쪽</span><input id="aim" type="range" min="-2" max="2" step="0.1" value="0"><span>오른쪽</span>
   <select id="hand" aria-label="던지는 손"><option value="1">오른손</option><option value="-1">왼손</option></select>
 </div>
-<button id="throw">누른 채 스윙 → 놓을 순간에 손 떼기</button>
+<button id="throw">투구 준비</button>
+<div id="pad" hidden>
+  <button id="back">돌아가기</button>
+  <b>화면 아무 곳이나<br>누른 채 스윙</b>
+  <span>놓을 순간에 손가락 떼기</span>
+  <span id="padMsg">⚠ 폰은 절대 손에서 놓지 마세요.</span>
+</div>
 
 <script>
 const $ = id => document.getElementById(id);
@@ -315,36 +328,53 @@ cv.addEventListener('pointermove', e => {
 cv.addEventListener('pointerup', () => dragX = null);
 cv.addEventListener('pointercancel', () => dragX = null);
 
-const btn = $('throw');
-btn.addEventListener('pointerdown', async e => {
-  e.preventDefault();
-  if (ball || swing) return;
+// '투구 준비'를 누르면 화면 전체가 스윙 버튼이 된다.
+const btn = $('throw'), pad = $('pad');
+const WARN = '⚠ 폰은 절대 손에서 놓지 마세요.';
+
+btn.addEventListener('click', async () => {
+  if (ball) return;
   if (!listening) {                        // iPhone: 첫 터치에서 권한 요청
     const E = [window.DeviceMotionEvent, window.DeviceOrientationEvent].filter(x => x && x.requestPermission);
     const answers = await Promise.all(E.map(x => x.requestPermission()));
-    if (answers.every(a => a === 'granted')) { listen(); $('msg').textContent = '센서를 켰습니다. 다시 눌러 던지세요.'; }
-    else $('msg').textContent = '센서 권한이 거부됐습니다.';
-    return;
+    if (!answers.every(a => a === 'granted')) { $('msg').textContent = '센서 권한이 거부됐습니다.'; return; }
+    listen();
   }
-  btn.setPointerCapture(e.pointerId);
-  swing = { samples: [] };
-  btn.classList.add('on');
+  $('padMsg').textContent = WARN;
+  pad.hidden = false;
 });
-btn.addEventListener('pointerup', () => {
-  if (!swing) return;
-  const s = swing.samples, now = performance.now();
+
+function stopSwing(message) {
   swing = null;
-  btn.classList.remove('on');
+  pad.classList.remove('on');
+  if (message) $('padMsg').textContent = message;
+}
+
+pad.addEventListener('pointerdown', e => {
+  e.preventDefault();
+  if (swing || e.target === $('back')) return;
+  pad.setPointerCapture(e.pointerId);
+  swing = { id: e.pointerId, samples: [] };   // 처음 닿은 손가락만 따라간다
+  pad.classList.add('on');
+});
+pad.addEventListener('pointerup', e => {
+  if (!swing || e.pointerId !== swing.id) return;
+  const s = swing.samples, now = performance.now();
+  stopSwing();
   if (s.length < 5) {
-    $('msg').textContent = lastMotion ? '누른 채로 끝까지 스윙해 주세요.' : '센서 신호가 없습니다. 휴대폰에서 열어 주세요.';
+    $('padMsg').textContent = lastMotion ? '누른 채로 끝까지 스윙해 주세요.' : '센서 신호가 없습니다. 휴대폰에서 열어 주세요.';
     return;
   }
   const shot = analyze(s, now, Number($('hand').value));
-  if (shot) throwBall(shot);
-  else $('msg').textContent = '스윙이 너무 약합니다. 다시 던지세요.';
+  if (!shot) { $('padMsg').textContent = '스윙이 너무 약합니다. 다시 던지세요.'; return; }
+  pad.hidden = true;
+  throwBall(shot);
 });
-btn.addEventListener('pointercancel', () => { swing = null; btn.classList.remove('on'); });
-btn.addEventListener('contextmenu', e => e.preventDefault());
+pad.addEventListener('pointercancel', e => {
+  if (swing && e.pointerId === swing.id) stopSwing('터치가 끊겼습니다. 다시 누르세요.');
+});
+pad.addEventListener('contextmenu', e => e.preventDefault());
+$('back').addEventListener('click', () => { if (!swing) pad.hidden = true; });
 
 if (!(window.DeviceMotionEvent && DeviceMotionEvent.requestPermission)) listen();
 addEventListener('resize', resize);
