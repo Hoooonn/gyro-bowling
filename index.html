@@ -133,11 +133,11 @@ function analyze(samples, now, hand) {
   const last = recent(80);
   const w = Math.hypot(avg(last, 0), avg(last, 1), avg(last, 2));
   if (w < 80) return null;
-  const kmh = clamp(12 + (w - 150) * 18 / 500, 10, 30);
+  const kmh = clamp(15 + (w - 150) * 20 / 500, 13, 36);
 
   // 손목 비틀기: 폰 세로축 회전. 작은 값은 무시한다.
   const twist = avg(recent(100), 1);
-  const hook = Math.sign(twist) * clamp((Math.abs(twist) - 110) / 240, 0, 1) * hand;
+  const hook = Math.sign(twist) * clamp((Math.abs(twist) - 130) / 300, 0, 1) * hand;
 
   // 스윙 방향: 센서로는 흔들림이 커서 아주 조금만 반영한다.
   let x = 0, y = 0;
@@ -160,6 +160,108 @@ function analyze(samples, now, hand) {
   return { kmh, drift, hook };
 }
 
+/* ---------- 공 표면 ---------- */
+// 공 표면의 점(단위 벡터: x 오른쪽, y 핀 쪽, z 위). 구르는 만큼 돌려서 그린다.
+const SURFACE = [
+  // 손가락 구멍 3개
+  { p: [-0.12, -0.52, 0.85], size: 0.13, color: '#0b1d44' },
+  { p: [0.26, -0.45, 0.85], size: 0.13, color: '#0b1d44' },
+  { p: [0.08, -0.12, 0.99], size: 0.15, color: '#0b1d44' },
+  // 회전이 보이도록 넣는 무늬
+  ...[[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, -1], [0.6, 0.6, -0.5], [-0.6, -0.6, -0.5], [-0.7, 0.7, 0.2], [0.7, -0.7, 0.1]]
+    .map((p, i) => ({ p, size: i % 2 ? 0.2 : 0.3, color: i % 2 ? '#8fb4ff' : '#1c4fb0' }))
+];
+let surface;
+function resetSurface() {
+  surface = SURFACE.map(m => {
+    const n = Math.hypot(...m.p);
+    return { ...m, p: m.p.map(v => v / n) };
+  });
+}
+resetSurface();
+
+// 굴러가는 회전(진행 방향에 수직) + 훅의 옆회전(세로축). 실제 속도로 돌리면 화면에서
+// 거꾸로 도는 것처럼 보여서 30%로 늦춘다.
+function spin(b, dt) {
+  const k = 0.3 / BALL_R;
+  const w = [-b.vy * k, b.vx * k, b.gutter ? 0 : b.hook * 0.6 * Math.hypot(b.vx, b.vy) * k];
+  const rate = Math.hypot(...w);
+  if (!rate) return;
+  const [ax, ay, az] = w.map(v => v / rate);
+  const c = Math.cos(rate * dt), s = Math.sin(rate * dt);
+  for (const m of surface) {                 // 로드리게스 회전
+    const [x, y, z] = m.p, d = (ax * x + ay * y + az * z) * (1 - c);
+    m.p = [x * c + (ay * z - az * y) * s + ax * d,
+           y * c + (az * x - ax * z) * s + ay * d,
+           z * c + (ax * y - ay * x) * s + az * d];
+  }
+}
+
+/* ---------- 소리(파일 없이 직접 합성) ---------- */
+let audio = null, noise, rollGain, rollFilter, lastClack = 0;
+
+// 브라우저는 화면을 누른 직후에만 소리를 켤 수 있다.
+function startAudio() {
+  const Ctx = window.AudioContext || window.webkitAudioContext;
+  if (!Ctx) return;
+  if (!audio) {
+    audio = new Ctx();
+    noise = audio.createBuffer(1, audio.sampleRate * 2, audio.sampleRate);
+    const data = noise.getChannelData(0);
+    for (let i = 0; i < data.length; i++) data[i] = Math.random() * 2 - 1;
+
+    const src = audio.createBufferSource();
+    src.buffer = noise; src.loop = true;
+    rollFilter = audio.createBiquadFilter();
+    rollFilter.type = 'lowpass';
+    rollGain = audio.createGain();
+    rollGain.gain.value = 0;
+    src.connect(rollFilter).connect(rollGain).connect(audio.destination);
+    src.start();
+  }
+  if (audio.state === 'suspended') audio.resume();
+}
+
+function rollSound() {
+  if (!audio) return;
+  const on = ball && !ball.done && ball.y <= END;
+  const v = on ? Math.hypot(ball.vx, ball.vy) : 0;
+  const t = audio.currentTime;
+  rollGain.gain.setTargetAtTime(on ? Math.min(0.9, 0.2 + v * 0.07) : 0, t, 0.05);
+  // 도랑에서는 더 높고 덜컹거리는 소리
+  rollFilter.frequency.setTargetAtTime(on && ball.gutter ? 700 : 120 + v * 25, t, 0.05);
+}
+
+// 나무 핀이 부딪히는 소리. strength: 부딪힌 속도(m/s).
+function clack(strength) {
+  if (!audio || strength < 0.25) return;
+  const t = audio.currentTime;
+  if (t - lastClack < 0.025) return;
+  lastClack = t;
+
+  const out = audio.createGain();
+  out.gain.setValueAtTime(Math.min(1, 0.15 + strength * 0.14), t);
+  out.gain.exponentialRampToValueAtTime(0.001, t + 0.14);
+  out.connect(audio.destination);
+
+  const src = audio.createBufferSource();
+  src.buffer = noise;
+  const band = audio.createBiquadFilter();
+  band.type = 'bandpass';
+  band.frequency.value = 900 + Math.random() * 1600;
+  band.Q.value = 2.5;
+  src.connect(band).connect(out);
+  src.start(t, Math.random()); src.stop(t + 0.14);
+
+  const knock = audio.createOscillator();
+  knock.type = 'triangle';
+  knock.frequency.value = 380 + Math.random() * 260;
+  knock.connect(out);
+  knock.start(t); knock.stop(t + 0.09);
+}
+
+document.addEventListener('visibilitychange', () => { if (document.hidden && audio) audio.suspend(); });
+
 /* ---------- 투구와 물리 ---------- */
 function throwBall({ kmh, drift, hook }) {
   const v = kmh / 3.6;
@@ -173,16 +275,16 @@ function throwBall({ kmh, drift, hook }) {
 
 function collide(a, b, ra, rb, ma, mb) {
   const dx = b.x - a.x, dy = b.y - a.y, d = Math.hypot(dx, dy), min = ra + rb;
-  if (!d || d >= min) return false;
+  if (!d || d >= min) return 0;
   const nx = dx / d, ny = dy / d, over = min - d;
   a.x -= nx * over * mb / (ma + mb); a.y -= ny * over * mb / (ma + mb);
   b.x += nx * over * ma / (ma + mb); b.y += ny * over * ma / (ma + mb);
   const rel = (b.vx - a.vx) * nx + (b.vy - a.vy) * ny;
-  if (rel >= 0) return false;
+  if (rel >= 0) return 0;
   const j = -(1 + 0.75) * rel / (1 / ma + 1 / mb);
   a.vx -= j * nx / ma; a.vy -= j * ny / ma;
   b.vx += j * nx / mb; b.vy += j * ny / mb;
-  return true;
+  return -rel;                              // 부딪힌 속도(소리 크기에 쓴다)
 }
 
 function step(dt) {
@@ -190,8 +292,9 @@ function step(dt) {
   elapsed += dt;
   if (!ball.done) {
     // 훅은 레인의 기름이 끝나는 40% 지점부터 먹는다.
-    if (!ball.gutter && ball.y > 7.3 && ball.y < HEAD) ball.vx -= 0.0085 * ball.hook * ball.vy * ball.vy * dt;
+    if (!ball.gutter && ball.y > 7.3 && ball.y < HEAD) ball.vx -= 0.005 * ball.hook * ball.vy * ball.vy * dt;
     ball.x += ball.vx * dt; ball.y += ball.vy * dt;
+    spin(ball, dt);
     if (!ball.gutter && Math.abs(ball.x) > LANE && ball.y < HEAD - 0.2) {
       ball.gutter = true;
       ball.x = Math.sign(ball.x) * (LANE + 0.11);
@@ -214,8 +317,8 @@ function step(dt) {
   const radius = p => p.down ? FALLEN_R : PIN_R;
   for (let i = 0; i < live.length; i++) {
     const p = live[i];
-    if (!ball.done && !ball.gutter) collide(ball, p, BALL_R, radius(p), BALL_M, PIN_M);
-    for (let j = i + 1; j < live.length; j++) collide(p, live[j], radius(p), radius(live[j]), PIN_M, PIN_M);
+    if (!ball.done && !ball.gutter) clack(collide(ball, p, BALL_R, radius(p), BALL_M, PIN_M));
+    for (let j = i + 1; j < live.length; j++) clack(collide(p, live[j], radius(p), radius(live[j]), PIN_M, PIN_M));
   }
 
   const still = live.every(p => Math.hypot(p.vx, p.vy) < 0.05);
@@ -301,6 +404,7 @@ function finish() {
     }
   }
   ball = null;
+  resetSurface();
   showScore();
   $('frame').textContent = over ? '게임 종료' : `${frame}번째 프레임 · ${ballNo}구`;
   $('throw').textContent = over ? '새 게임' : '투구 준비';
@@ -374,8 +478,17 @@ function draw() {
       if (y > END) continue;
       const p = P(x, y, BALL_R), r = BALL_R * p[2];
       circle(p[0], p[1], r, '#2d6cdf');
-      circle(p[0] - r * 0.1, p[1] - r * 0.4, r * 0.13, '#0b1d44');
-      circle(p[0] + r * 0.3, p[1] - r * 0.3, r * 0.13, '#0b1d44');
+      for (const m of surface) {
+        const [mx, my, mz] = m.p;
+        const facing = -my * 0.89 + mz * 0.45;      // 카메라는 뒤쪽 위에서 본다
+        if (facing <= 0.05) continue;
+        const dx = mx * r, dy = -(my * 0.45 + mz * 0.89) * r;
+        ctx.fillStyle = m.color;
+        ctx.beginPath();                            // 가장자리로 갈수록 납작하게
+        ctx.ellipse(p[0] + dx, p[1] + dy, m.size * r * facing, m.size * r, Math.atan2(dy, dx), 0, Math.PI * 2);
+        ctx.fill();
+      }
+      circle(p[0] - r * 0.38, p[1] - r * 0.42, r * 0.16, '#fff3');   // 반사광은 돌지 않는다
     } else {
       const q = t.pin, p = P(q.x, q.y), s = p[2];
       ctx.fillStyle = q.down ? '#bbb' : '#fff';
@@ -421,6 +534,7 @@ const WARN = '⚠ 폰은 절대 손에서 놓지 마세요.';
 
 btn.addEventListener('click', async () => {
   if (ball) return;
+  startAudio();
   if (over) { newGame(); return; }
   if (!listening) {                        // iPhone: 첫 터치에서 권한 요청
     const E = [window.DeviceMotionEvent, window.DeviceOrientationEvent].filter(x => x && x.requestPermission);
@@ -458,6 +572,7 @@ pad.addEventListener('pointerup', e => {
   const shot = analyze(s, now, Number($('hand').value));
   if (!shot) { $('padMsg').textContent = '스윙이 너무 약합니다. 다시 던지세요.'; return; }
   pad.hidden = true;
+  startAudio();
   throwBall(shot);
 });
 pad.addEventListener('pointercancel', e => {
@@ -479,6 +594,7 @@ function loop(now) {
   let dt = Math.min(0.05, (now - prev) / 1000);
   prev = now;
   for (; dt > 0; dt -= 0.004) step(Math.min(dt, 0.004));
+  rollSound();
   draw();
   requestAnimationFrame(loop);
 }
