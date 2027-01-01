@@ -246,10 +246,11 @@ function scoreGame(r) {
     }
   }
   const t = r.slice(i), m = [];
-  let standing = 10;                       // 10프레임: 핀을 다 쓰러뜨리면 다시 10개를 세운다
+  let standing = 10, newRack = true;       // 10프레임: 핀을 다 쓰러뜨리면 다시 10개를 세운다
   for (const n of t) {
-    if (n === standing) { m.push(standing === 10 ? 'X' : '/'); standing = 10; }
-    else { m.push(num(n)); standing -= n; }
+    // 새로 세운 핀을 첫 투구에 다 쓰러뜨려야 X. 0핀 뒤의 10핀은 스페어다.
+    if (n === standing) { m.push(newRack ? 'X' : '/'); standing = 10; newRack = true; }
+    else { m.push(num(n)); standing -= n; newRack = false; }
   }
   marks.push(m);
   const need = t[0] === 10 || t[0] + t[1] === 10 ? 3 : 2;
@@ -423,7 +424,9 @@ btn.addEventListener('click', async () => {
   if (over) { newGame(); return; }
   if (!listening) {                        // iPhone: 첫 터치에서 권한 요청
     const E = [window.DeviceMotionEvent, window.DeviceOrientationEvent].filter(x => x && x.requestPermission);
-    const answers = await Promise.all(E.map(x => x.requestPermission()));
+    let answers;
+    try { answers = await Promise.all(E.map(x => x.requestPermission())); }
+    catch (err) { $('msg').textContent = '센서 권한 요청 실패: ' + err.message; return; }
     if (!answers.every(a => a === 'granted')) { $('msg').textContent = '센서 권한이 거부됐습니다.'; return; }
     listen();
   }

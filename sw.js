@@ -6,7 +6,12 @@ self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES)).then(() => self.skipWaiting()));
 });
 
-self.addEventListener('activate', e => e.waitUntil(self.clients.claim()));
+// 이 앱의 예전 저장본을 지운다. 같은 주소의 다른 앱 저장본은 건드리지 않는다.
+self.addEventListener('activate', e => e.waitUntil(
+  caches.keys()
+    .then(keys => Promise.all(keys.filter(k => k.startsWith('gyro-bowling-') && k !== CACHE).map(k => caches.delete(k))))
+    .then(() => self.clients.claim())
+));
 
 self.addEventListener('fetch', e => {
   if (e.request.method !== 'GET') return;
@@ -19,6 +24,6 @@ self.addEventListener('fetch', e => {
         }
         return res;
       })
-      .catch(() => caches.match(e.request))
+      .catch(() => caches.match(e.request, { cacheName: CACHE }))
   );
 });
