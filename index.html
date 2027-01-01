@@ -37,6 +37,9 @@
 <h2>투구 결과 (최근 5회)</h2>
 <pre id="result">아직 없음</pre>
 
+<button id="save" disabled>기록 저장 (0회)</button>
+<p>스윙 원본 값을 최근 30회까지 보관합니다. 저장하면 폰의 다운로드 폴더에 파일이 생깁니다.</p>
+
 <h2>실시간 값</h2>
 <pre id="live">-</pre>
 
@@ -47,6 +50,10 @@ const f = (v, n = 0) => v == null ? '-' : v.toFixed(n);
 
 let ori = null, mot = null, swing = null, count = 0;
 const history = [];
+const KEY = 'bowling-records';
+let records = [];
+try { records = JSON.parse(localStorage.getItem(KEY)) || []; } catch {}
+if (records.length) count = records[records.length - 1].n;
 
 // 폰의 가로축(X)이 수평면에서 가리키는 방향(도). 반시계(왼쪽)가 +.
 function heading(o) {
@@ -64,8 +71,10 @@ function onOrientation(e) {
 function onMotion(e) {
   const r = e.rotationRate, a = e.acceleration;
   if (!r || r.alpha == null) return;
-  mot = { r: [r.alpha, r.beta, r.gamma], a: a && a.x != null ? [a.x, a.y, a.z] : null };
-  if (swing) swing.samples.push({ t: performance.now(), r: mot.r, a: mot.a });
+  const g = e.accelerationIncludingGravity;
+  mot = { r: [r.alpha, r.beta, r.gamma], a: a && a.x != null ? [a.x, a.y, a.z] : null,
+          g: g && g.x != null ? [g.x, g.y, g.z] : null };
+  if (swing) swing.samples.push({ t: performance.now(), ...mot, o: ori && [ori.alpha, ori.beta, ori.gamma] });
 }
 
 async function start() {
@@ -135,6 +144,25 @@ function release() {
     `  최대 가속도 ${accs.length ? f(Math.max(...accs), 1) + ' m/s²' : '-'}`);
   history.length = Math.min(history.length, 5);
   $('result').textContent = history.join('\n\n');
+
+  records.push({ n: count, at: new Date().toISOString(), arm, duration: now - s.t0,
+    samples: s.samples.map(x => ({ ...x, t: x.t - s.t0 })) });
+  records = records.slice(-30);
+  try { localStorage.setItem(KEY, JSON.stringify(records)); } catch {}
+  showSave();
+}
+
+function showSave() {
+  $('save').textContent = `기록 저장 (${records.length}회)`;
+  $('save').disabled = !records.length;
+}
+
+function save() {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([JSON.stringify(records)], { type: 'application/json' }));
+  a.download = `bowling-${Date.now()}.json`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 10000);
 }
 
 function draw() {
@@ -155,8 +183,10 @@ $('swing').addEventListener('pointerup', release);
 $('swing').addEventListener('pointercancel', release);
 $('swing').addEventListener('contextmenu', e => e.preventDefault());
 $('arm').addEventListener('input', () => $('armText').textContent = Number($('arm').value).toFixed(2));
+$('save').addEventListener('click', save);
+showSave();
 draw();
-if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');
+if('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');
 </script>
 </body>
 </html>
